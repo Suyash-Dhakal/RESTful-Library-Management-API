@@ -1,42 +1,49 @@
-import {db} from '../../db/db.js';
+import { buildPaginationResponse } from '../utils/pagination.js';
+import { dbAll, dbRun } from '../utils/dbHelpers.js'
 
-export const getAuthors = (req, res) => {
+export const getAuthors = async (req, res) => {
     try {
-        const { name, order, page = 1, limit = 10} = req.query;
-        const offset = (page - 1) * limit;
+        const { name = '', order, page = 1, limit = 10 } = req.query;
 
-        let sql = `
+        const currentPage = parseInt(page);
+        const perPage = parseInt(limit);
+        const offset = (currentPage - 1) * perPage;
+
+        let query = `
             SELECT authors.*, COUNT(books.id) as book_count
             FROM authors
             LEFT JOIN books ON authors.id = books.author_id
         `;
-        const params = [];
+        let countQuery = 'SELECT COUNT(*) as total FROM authors';
+        let queryParams = [];
 
         // Filter by name (partial match)
         if (name) {
-            sql += ' WHERE authors.name LIKE ? ';
-            params.push(`%${name}%`);
+            query += ' WHERE authors.name LIKE ? ';
+            countQuery += ' WHERE name LIKE ?';
+            queryParams.push(`%${name}%`);
         }
 
-        sql += ' GROUP BY authors.id ORDER BY book_count ' + (order?.toUpperCase() === 'ASC' ? 'ASC' : 'DESC');
+        query += ' GROUP BY authors.id ORDER BY book_count ' + (order?.toUpperCase() === 'ASC' ? 'ASC' : 'DESC') + ' LIMIT ? OFFSET ?';
 
-        // Pagination
-        sql += ' LIMIT ? OFFSET ?';
-        params.push(parseInt(limit), parseInt(offset));
+        // Get total count first
+        const countResult = await dbAll(countQuery, queryParams)
+        const total = countResult[0].total;
 
-        db.all(sql, params, (err, rows) => {
-            if (err) {
-                res.status(500).json({ error: err.message });
-            } else {
-                res.status(200).json({ authors: rows });
-            }
+        const authors = await dbAll(query, [...queryParams, perPage, offset]);
+        const pagination = buildPaginationResponse(req, currentPage, perPage, total, {name, order});
+
+        res.status(200).json({ authors, pagination });
+
+        } catch (error) {
+        res.status(500).json({
+            error: 'Internal server error',
+            message: 'Failed to fetch authors'
         });
-    } catch (error) {
-        res.status(500).json({ error: "Internal Server Error" });
     }
 }
 
-export const getAuthorById = (req, res)=>{
+export const getAuthorById = async (req, res)=>{
     try {
         const {id} = req.params;
         const sql = `
@@ -45,35 +52,37 @@ export const getAuthorById = (req, res)=>{
         FROM authors LEFT JOIN books ON authors.id = books.author_id
         WHERE authors.id = ?
         `;
-        db.all(sql, [id], (err, rows) => {
-            if (err) {
-                res.status(500).json({ error: err.message });
-            } else if (!rows.length) {
-                res.status(404).json({ error: "Author not found" });
-            } else {
-                const {id, name, email, created_at} = rows[0];
-                res.status(200).json({ author: { id, name, email, created_at }, books: rows.filter(r => r.book_id).map(r => ({
-                    id: r.book_id,
-                    title: r.book_title,
-                    published_year: r.book_published_year,
-                    isbn: r.book_isbn
-                })) });
-            }
+
+        const rows = await dbAll(sql, [id]);
+
+        if (!rows.length) {
+            return res.status(404).json({
+                error: "Author not found"
+            });
+        }
+
+        const { id: authorId, name, email, created_at } = rows[0];
+        const books = rows.filter(r => r.book_id).map(r => ({
+            id: r.book_id,
+            title: r.book_title,
+            publishedYear: r.book_published_year,
+            isbn: r.book_isbn
+        }));
+
+        res.status(200).json({
+            author: { id: authorId, name, email, createdAt: created_at },
+            books
         });
     } catch (error) {
         res.status(500).json({error: "Internal Server Error"});
     }
 }
 
-export const createAuthor = (req, res) => {
+export const createAuthor = async (req, res) => {
     try {
-        db.run('INSERT INTO authors (name, email) VALUES (?, ?)', [req.body.name, req.body.email], (err)=>{
-            if(err){
-                res.status(500).json({error: err.message});
-            }else{
-                res.status(201).json({message: "Author created successfully"});
-            }
-        });
+        await dbRun('INSERT INTO authors (name, email) VALUES (?, ?)', [req.body.name, req.body.email]);
+
+        return res.status(201).json({message: "Author created successfully"});
     } catch (error) {
         res.status(500).json({error: "Internal Server Error"});
     }
